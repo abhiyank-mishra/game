@@ -77,6 +77,26 @@ function radiusAt(radii, ang) {
   return radii[i0] * (1 - fr) + radii[i1] * fr;
 }
 
+function readSavedName() {
+  try {
+    const ls = localStorage.getItem('paperio_name');
+    if (ls && ls.trim()) return ls.trim().slice(0, 14);
+  } catch {}
+  try {
+    const m = document.cookie.match(/(?:^|;\s*)paperio_name=([^;]+)/);
+    if (m) return decodeURIComponent(m[1]).trim().slice(0, 14);
+  } catch {}
+  return '';
+}
+
+function savePlayerName(raw) {
+  const clean = String(raw || '').replace(/[<>]/g, '').trim().slice(0, 14);
+  if (!clean) return '';
+  try { localStorage.setItem('paperio_name', clean); } catch {}
+  try { document.cookie = `paperio_name=${encodeURIComponent(clean)}; max-age=315360000; path=/; SameSite=Lax`; } catch {}
+  return clean;
+}
+
 export default function PaperGame() {
   const canvasRef = useRef(null);
   const transportRef = useRef(null);
@@ -100,7 +120,9 @@ export default function PaperGame() {
   const isTouchRef = useRef(false);
 
   const [inGame, setInGame] = useState(false);
-  const [name, setName] = useState('Player');
+  const [name, setName] = useState('');
+  const [nameInput, setNameInput] = useState('');
+  const [needsName, setNeedsName] = useState(false);
   const [colorId, setColorId] = useState(1);
   const [roomInput, setRoomInput] = useState('');
   const [mapPref, setMapPref] = useState('random');
@@ -114,14 +136,31 @@ export default function PaperGame() {
 
   useEffect(() => {
     try {
-      const savedName = localStorage.getItem('paperio_name');
+      const savedName = readSavedName();
+      if (savedName) {
+        setName(savedName);
+        setNameInput(savedName);
+        setNeedsName(false);
+      } else {
+        setNeedsName(true);
+      }
       const savedColor = Number(localStorage.getItem('paperio_color'));
-      if (savedName) setName(savedName);
       if (savedColor >= 1 && savedColor <= 10) setColorId(savedColor);
       const q = new URLSearchParams(window.location.search).get('room');
       if (q) setRoomInput(q.toUpperCase());
-    } catch {}
+    } catch {
+      setNeedsName(true);
+    }
   }, []);
+
+  function confirmName(e) {
+    if (e) e.preventDefault();
+    const clean = savePlayerName(nameInput);
+    if (!clean) return;
+    setName(clean);
+    setNameInput(clean);
+    setNeedsName(false);
+  }
 
   function send(obj) {
     transportRef.current?.send(obj);
@@ -239,10 +278,11 @@ export default function PaperGame() {
   }
 
   async function connectAndEnter(mode, customCode = '') {
+    const activeName = savePlayerName(name || nameInput) || 'Player';
+    setName(activeName);
     setConnErr('');
     setConnecting(true);
     try {
-      localStorage.setItem('paperio_name', name.trim() || 'Player');
       localStorage.setItem('paperio_color', String(colorId));
     } catch {}
     if (transportRef.current) {
@@ -251,19 +291,33 @@ export default function PaperGame() {
       try { old.close(); } catch {}
     }
 
-    const wsOverride = process.env.NEXT_PUBLIC_WS_URL;
-    if (wsOverride) {
+    // Auto-detect LAN/dedicated WebSocket server via /api/rooms (falls back seamlessly to Vercel WebRTC P2P!)
+    let wsTarget = process.env.NEXT_PUBLIC_WS_URL || '';
+    if (!wsTarget) {
+      try {
+        const res = await fetch('/api/rooms', { cache: 'no-store' });
+        if (res.ok) {
+          const info = await res.json();
+          if (info && info.mode === 'ws') {
+            const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            wsTarget = `${proto}//${window.location.host}/ws`;
+          }
+        }
+      } catch {}
+    }
+
+    if (wsTarget) {
       setNetMode('WS');
       netModeRef.current = 'WS';
-      const ws = new WebSocket(wsOverride);
+      const ws = new WebSocket(wsTarget);
       const adapter = {
         send: (o) => { if (ws.readyState === 1) ws.send(JSON.stringify(o)); },
         close: () => { try { ws.close(); } catch {} },
       };
       transportRef.current = adapter;
       ws.onopen = () => {
-        if (mode === 'create') adapter.send({ t: 'create', name, colorId, mapPref, bots });
-        else adapter.send({ t: 'join', code: customCode || 'OPEN', name, colorId, mapPref, bots });
+        if (mode === 'create') adapter.send({ t: 'create', name: activeName, colorId, mapPref, bots });
+        else adapter.send({ t: 'join', code: customCode || 'OPEN', name: activeName, colorId, mapPref, bots });
       };
       ws.onerror = () => { setConnErr('Could not connect to WebSocket server.'); setConnecting(false); setInGame(false); };
       ws.onclose = () => { if (transportRef.current === adapter) { setConnecting(false); setInGame(false); } };
@@ -275,12 +329,12 @@ export default function PaperGame() {
       return;
     }
 
-    // Default Vercel-native mode: host-authoritative WebRTC P2P multiplayer (zero custom server needed!)
+    // Default Vercel-native mode: chunked WebRTC P2P multiplayer (<=9KB chunks, safe on Android/iOS!)
     try {
       const session = await startP2PSession({
         mode,
         code: customCode || 'OPEN',
-        name,
+        name: activeName,
         colorId,
         mapPref,
         bots,
@@ -852,19 +906,50 @@ export default function PaperGame() {
     <div className="app-root">
       <canvas ref={canvasRef} className="game-canvas" />
 
-      {!inGame && (
+      {!inGame && needsName && (
+        <div className="lobby-wrap" style={{ zIndex: 30 }}>
+          <form className="lobby-card glass" onSubmit={confirmName}>
+            <div className="brand">
+              <h1>Paper.io 2</h1>
+              <span className="brand-badge">Welcome</span>
+            </div>
+            <p className="subtitle">Enter your game name once — saved permanently on this device!</p>
+            <label className="field">
+              <span>Player Name</span>
+              <input
+                className="input"
+                autoFocus
+                maxLength={14}
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                placeholder="e.g. Abhiyank"
+                required
+              />
+            </label>
+            <button type="submit" className="btn btn-primary" disabled={!nameInput.trim()}>
+              Save Name &amp; Play
+            </button>
+          </form>
+        </div>
+      )}
+
+      {!inGame && !needsName && (
         <div className="lobby-wrap">
           <div className="lobby-card glass">
             <div className="brand">
               <h1>Paper.io 2</h1>
               <span className="brand-badge">Giant Map</span>
             </div>
-            <p className="subtitle">Exact polygon engine • Seamless trails • 60 Hz controls • Vercel P2P</p>
+            <p className="subtitle">Exact polygon engine • Seamless trails • 60 Hz controls</p>
 
-            <label className="field">
-              <span>Your Name</span>
-              <input className="input" maxLength={14} value={name} onChange={(e) => setName(e.target.value)} placeholder="Enter nickname" />
-            </label>
+            <div className="field" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(255,255,255,0.06)', borderRadius: 12, padding: '10px 13px', border: '1px solid rgba(255,255,255,0.14)' }}>
+              <span style={{ color: '#e2e8f0', fontSize: 13 }}>
+                Playing as <strong style={{ color: '#7dd3fc' }}>{name}</strong>
+              </span>
+              <button type="button" className="btn btn-secondary btn-sm" style={{ padding: '4px 10px' }} onClick={() => { setNameInput(name); setNeedsName(true); }}>
+                Edit
+              </button>
+            </div>
 
             <div className="field">
               <span>Color</span>

@@ -46,7 +46,7 @@ app.prepare().then(() => {
           mapType: r.room.map.type,
         }));
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ rooms: list }));
+      res.end(JSON.stringify({ mode: 'ws', ready: true, rooms: list }));
       return;
     }
     handle(req, res, parsedUrl);
@@ -73,7 +73,7 @@ app.prepare().then(() => {
         playerId = `p_${clientSeq++}`;
         const agent = curRoom.room.addHuman(playerId, msg.name, Number(msg.colorId) || 0);
         curRoom.clients.set(ws, playerId);
-        ws.send(JSON.stringify({ t: 'welcome', id: playerId, code: curRoom.room.code, colorId: agent.colorId, mapType: curRoom.room.map.type }));
+        ws.send(JSON.stringify({ t: 'welcome', id: playerId, code: curRoom.room.code, colorId: agent.colorId, mapType: curRoom.room.map.type, net: 'WS' }));
         ws.send(JSON.stringify(curRoom.room.snapshot(true)));
         curRoom.lastSentGridVer = curRoom.room.gridVer;
         return;
