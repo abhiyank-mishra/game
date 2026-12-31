@@ -114,7 +114,9 @@ export default function PaperGame() {
   const touchRef = useRef({ active: false, ox: 0, oy: 0, cx: 0, cy: 0 });
   const myScreenRef = useRef({ x: 0, y: 0 });
   const lastSendRef = useRef(0);
+  const lastSentAngRef = useRef(999);
   const lastHudRef = useRef(0);
+  const radiiRef = useRef(Array(MAP_BINS).fill(42.5));
   const floorPatRef = useRef(null);
   const floorPatObjRef = useRef(null);
   const isTouchRef = useRef(false);
@@ -147,7 +149,7 @@ export default function PaperGame() {
       const savedColor = Number(localStorage.getItem('paperio_color'));
       if (savedColor >= 1 && savedColor <= 10) setColorId(savedColor);
       const q = new URLSearchParams(window.location.search).get('room');
-      if (q) setRoomInput(q.toUpperCase());
+      if (q && q.toUpperCase() !== 'OPEN') setRoomInput(q.toUpperCase());
     } catch {
       setNeedsName(true);
     }
@@ -185,13 +187,15 @@ export default function PaperGame() {
       setConnecting(false);
       setInGame(true);
       const url = new URL(window.location.href);
-      url.searchParams.set('room', msg.code);
+      if (msg.code && msg.code !== 'OPEN') url.searchParams.set('room', msg.code);
+      else url.searchParams.delete('room');
       window.history.replaceState({}, '', url.toString());
       return;
     }
 
     if (msg.t === 'state') {
       stateRef.current = msg;
+      if (msg.radii) radiiRef.current = msg.radii;
       const oldPathMap = prevColorPathMapRef.current;
       if (msg.polys) {
         const gvKey = Number.isFinite(msg.gv) ? msg.gv : -1;
@@ -219,7 +223,7 @@ export default function PaperGame() {
       for (const a of msg.a) aMap.set(a.id, { x: a.x, y: a.y, ang: a.ang, alive: a.alive });
       const buf = snapBufRef.current;
       buf.push({ t: nowMs, agents: aMap });
-      while (buf.length > 20 || (buf.length > 2 && buf[0].t < nowMs - 700)) buf.shift();
+      while (buf.length > 24) buf.shift();
 
       const feedAdd = [];
       for (const ev of msg.ev || []) {
@@ -395,14 +399,17 @@ export default function PaperGame() {
       ptrRef.current.y = cy;
       if (!myIdRef.current) return;
       const now = performance.now();
-      const minGap = netModeRef.current === 'HOST' ? 16 : 28;
+      const minGap = netModeRef.current === 'HOST' ? 16 : 40;
       if (!force && now - lastSendRef.current < minGap) return;
-      lastSendRef.current = now;
       const sx = myScreenRef.current.x || window.innerWidth / 2;
       const sy = myScreenRef.current.y || window.innerHeight / 2;
       const dx = cx - sx, dy = cy - sy;
       if (Math.hypot(dx, dy) < 14) return;
-      send({ t: 'in', ang: Math.atan2(dy, dx) });
+      const ang = Math.atan2(dy, dx);
+      if (!force && Math.abs(Math.atan2(Math.sin(ang - lastSentAngRef.current), Math.cos(ang - lastSentAngRef.current))) < 0.025) return;
+      lastSendRef.current = now;
+      lastSentAngRef.current = ang;
+      send({ t: 'in', ang });
     };
 
     const pushTouchAim = (force = false) => {
@@ -412,16 +419,18 @@ export default function PaperGame() {
       const dist = Math.hypot(dx, dy);
       if (dist < 10) return;
       const now = performance.now();
-      const minGap = netModeRef.current === 'HOST' ? 16 : 28;
+      const minGap = netModeRef.current === 'HOST' ? 16 : 40;
       if (!force && now - lastSendRef.current < minGap) return;
-      lastSendRef.current = now;
-      // Keep floating joystick anchor following loosely when dragging far so reversing 180° is instant!
       if (dist > 64) {
         const pull = (dist - 64) / dist;
         tr.ox += dx * pull;
         tr.oy += dy * pull;
       }
-      send({ t: 'in', ang: Math.atan2(dy, dx) });
+      const ang = Math.atan2(dy, dx);
+      if (!force && Math.abs(Math.atan2(Math.sin(ang - lastSentAngRef.current), Math.cos(ang - lastSentAngRef.current))) < 0.025) return;
+      lastSendRef.current = now;
+      lastSentAngRef.current = ang;
+      send({ t: 'in', ang });
     };
 
     const onPointerMove = (e) => { if (e.pointerType === 'mouse') pushDesktopAim(e.clientX, e.clientY); };
@@ -523,13 +532,13 @@ export default function PaperGame() {
       ctx.fillRect(0, 0, w, h);
 
       const st = stateRef.current;
-      const radii = st ? st.radii : Array(MAP_BINS).fill(42.5);
+      const radii = radiiRef.current;
       const cam = camRef.current;
 
-      // Constant-velocity interpolation: razor-sharp 18ms delay on 60 Hz HOST, 55ms for remote P2P/WS peers
+      // Constant-velocity interpolation: razor-sharp 18ms delay on 60 Hz HOST, 75ms for remote P2P/WS peers
       const interpPos = new Map();
       const buf = snapBufRef.current;
-      const interpDelay = netModeRef.current === 'HOST' ? 18 : 55;
+      const interpDelay = netModeRef.current === 'HOST' ? 18 : 75;
       if (buf.length >= 2) {
         const renderT = now - interpDelay;
         let s0 = buf[0], s1 = buf[buf.length - 1];
@@ -596,13 +605,17 @@ export default function PaperGame() {
         myScreenRef.current.x = msx;
         myScreenRef.current.y = msy;
         if (ptrRef.current.active && myIdRef.current) {
-          const minGap = netModeRef.current === 'HOST' ? 16 : 30;
+          const minGap = netModeRef.current === 'HOST' ? 16 : 40;
           if (now - lastSendRef.current >= minGap) {
             const dx = ptrRef.current.x - msx;
             const dy = ptrRef.current.y - msy;
             if (Math.hypot(dx, dy) >= 14) {
-              lastSendRef.current = now;
-              send({ t: 'in', ang: Math.atan2(dy, dx) });
+              const ang = Math.atan2(dy, dx);
+              if (Math.abs(Math.atan2(Math.sin(ang - lastSentAngRef.current), Math.cos(ang - lastSentAngRef.current))) >= 0.025) {
+                lastSendRef.current = now;
+                lastSentAngRef.current = ang;
+                send({ t: 'in', ang });
+              }
             }
           }
         }
@@ -983,16 +996,15 @@ export default function PaperGame() {
               </label>
             </div>
 
-            <div className="row-2">
-              <button className="btn btn-primary" disabled={connecting} onClick={() => connectAndEnter('join', 'OPEN')}>{connecting ? 'Connecting...' : 'Quick Play'}</button>
-              <button className="btn btn-secondary" disabled={connecting} onClick={() => connectAndEnter('create')}>Create Room</button>
-            </div>
+            <button className="btn btn-primary" disabled={connecting} onClick={() => connectAndEnter('create')}>
+              {connecting ? 'Starting...' : 'Play Now (New Room)'}
+            </button>
 
             <div className="divider">or join a friend</div>
 
             <div className="join-row">
               <input className="input" style={{ textTransform: 'uppercase', letterSpacing: '0.12em' }} maxLength={6} value={roomInput} onChange={(e) => setRoomInput(e.target.value.toUpperCase())} placeholder="ROOM CODE" />
-              <button className="btn btn-secondary" disabled={connecting} style={{ whiteSpace: 'nowrap' }} onClick={() => connectAndEnter('join', roomInput.trim() || 'OPEN')}>Join</button>
+              <button className="btn btn-secondary" disabled={connecting || !roomInput.trim()} style={{ whiteSpace: 'nowrap' }} onClick={() => connectAndEnter('join', roomInput.trim())}>Join</button>
             </div>
 
             {connErr && <div className="err">{connErr}</div>}
@@ -1034,7 +1046,7 @@ export default function PaperGame() {
           <div className="hud-controls">
             <button className="btn btn-secondary btn-sm glass" onClick={copyInvite}>{copied ? 'Invite Copied!' : 'Copy Invite Link'}</button>
             <button className="btn btn-secondary btn-sm glass" onClick={() => send({ t: 'reset', mapPref })}>New Map</button>
-            <button className="btn btn-secondary btn-sm glass" onClick={() => { transportRef.current?.close(); transportRef.current = null; setInGame(false); }}>Lobby</button>
+            <button className="btn btn-secondary btn-sm glass" onClick={() => { transportRef.current?.close(); transportRef.current = null; setInGame(false); window.history.replaceState({}, '', '/'); }}>Lobby</button>
           </div>
         </>
       )}
@@ -1047,7 +1059,7 @@ export default function PaperGame() {
             <div style={{ fontSize: 13, color: '#94a3b8' }}>Match complete • Room {roomCode}</div>
             <div className="row-2" style={{ marginTop: 4 }}>
               <button className="btn btn-primary" onClick={() => send({ t: 'reset', mapPref })}>Continue</button>
-              <button className="btn btn-secondary" onClick={() => { transportRef.current?.close(); transportRef.current = null; setInGame(false); }}>Main Menu</button>
+              <button className="btn btn-secondary" onClick={() => { transportRef.current?.close(); transportRef.current = null; setInGame(false); window.history.replaceState({}, '', '/'); }}>Main Menu</button>
             </div>
           </div>
         </div>
