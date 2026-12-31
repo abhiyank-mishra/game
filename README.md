@@ -12,11 +12,13 @@ This project now runs **100% natively on Vercel** (including Hobby free tier) us
 *(Note: Host's browser runs the physics for that room; if the host closes their tab, the match ends. On strict mobile NATs without TURN, some peer connections may fail. Want a dedicated server instead? Set `NEXT_PUBLIC_WS_URL=wss://your-ws-host/ws` and run `npm run start:ws` on Render/Railway/Fly.io.)*
 
 ## Features
-- **Massive `96×96` Island (~5,500+ cells)** with 5 random shapes (`Circle`, `Blob`, `Squircle`, `Clover`, `Diamond`)
-- **Curved Territories (No Boxes)** — 16-pass shared-vertex Taubin smoothing + `C1` quadratic B-splines
-- **Kill Territory Takeover** — cutting an enemy absorbs 100% of their land with a smooth ripple wash animation (`+X.X%`)
+- **Exact Continuous Polygon Engine (`lib/polyMath.mjs` + `polygon-clipping`)** — zero grid cells, zero staircases, zero pinholes, exact shoelace area & exact edge captures
+- **Massive Island (~5,500 sq units)** with 5 random shapes (`Circle`, `Blob`, `Squircle`, `Clover`, `Diamond`)
+- **Seamless Trail-to-Territory Weld & Kill Trail-Bridge** — trail starts directly on the exact polygon border; cutting an enemy welds both trails & bases into 1 unified kingdom
+- **Encirclement / 0-Area Instant Kill** — swallowing an enemy's head, trail, or wiping their area to 0 kills them immediately
+- **60 Hz Responsive Controls** — silky smooth mouse/touch steering with instant `180°` reversal & zero corner wall-slide vibration
 - **Killer Spectating & 3s Auto-Respawn** — camera follows your killer for 3 seconds, then automatically respawns you
-- **Silky `60 FPS` Camera** — `30 Hz` dirty-RLE updates + constant-velocity timestamped interpolation (zero jitter/screen shake)
+- **No Auto-Restart on 100% Win** — shows winner banner with **Continue** and **Main Menu** buttons
 - **Private Room Codes & Quick Play** with `0–8` fill bots and live minimap viewport box
 
 ## Run Locally

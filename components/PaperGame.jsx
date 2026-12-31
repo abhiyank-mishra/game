@@ -28,186 +28,22 @@ const FOAM = Array.from({ length: 44 }, () => ({
   sz: 2.5 + Math.random() * 4.5,
 }));
 
-function decodeRLE(rle) {
-  const arr = new Uint8Array(G * G);
-  let idx = 0;
-  for (let i = 0; i < rle.length; i += 2) {
-    const c = rle[i], cnt = rle[i + 1];
-    arr.fill(c, idx, Math.min(G * G, idx + cnt));
-    idx += cnt;
-  }
-  return arr;
-}
-
-const EDGE_W = G + 1;
-
-// Visually close only isolated 1-cell trapped pinholes (3+ cardinal neighbors share one color)
-// without expanding real territory boundaries or eating neighboring open floor.
-function smoothRenderGrid(src) {
-  const g = new Uint8Array(src);
-  for (let y = 1; y < G - 1; y++) {
-    const row = y * G;
-    for (let x = 1; x < G - 1; x++) {
-      const i = row + x;
-      if (g[i] !== 0) continue;
-      const n = src[i - G], s = src[i + G], w = src[i - 1], e = src[i + 1];
-      if (n && ((n === s && n === w) || (n === s && n === e) || (n === w && n === e))) {
-        g[i] = n;
-      } else if (s && s === w && s === e) {
-        g[i] = s;
-      }
+// Convert exact GeoJSON MultiPolygon rings directly to a silky-smooth Path2D (zero grid boxes, zero shark fins!).
+function multiPolyToPath2D(mp) {
+  const path = new Path2D();
+  if (!mp) return path;
+  for (let p = 0; p < mp.length; p++) {
+    const poly = mp[p];
+    if (!poly) continue;
+    for (let r = 0; r < poly.length; r++) {
+      const ring = poly[r];
+      if (!ring || ring.length < 3) continue;
+      path.moveTo(ring[0][0], ring[0][1]);
+      for (let i = 1; i < ring.length; i++) path.lineTo(ring[i][0], ring[i][1]);
+      path.closePath();
     }
   }
-  return g;
-}
-
-// Trace exact unit-grid boundary loops per color, run bounded shared-vertex Taubin smoothing
-// (zero area loss, melts boxy 90° staircases without inflating spikes!),
-// and emit symmetric C1 quadratic B-spline Path2Ds so shared borders never gap or overlap.
-function buildCurvedPaths(rawGrid) {
-  const grid = smoothRenderGrid(rawGrid);
-  const edgesByColor = new Map();
-  const nbrs = new Map();
-  const linkUndir = (a, b) => {
-    let s = nbrs.get(a);
-    if (!s) { s = new Set(); nbrs.set(a, s); }
-    s.add(b);
-  };
-  const pushEdge = (c, sx, sy, ex, ey, dir) => {
-    let m = edgesByColor.get(c);
-    if (!m) { m = new Map(); edgesByColor.set(c, m); }
-    const k = sy * EDGE_W + sx;
-    const k2 = ey * EDGE_W + ex;
-    let list = m.get(k);
-    if (!list) { list = []; m.set(k, list); }
-    list.push({ ex, ey, dir });
-    linkUndir(k, k2);
-    linkUndir(k2, k);
-  };
-
-  for (let y = 0; y < G; y++) {
-    const row = y * G;
-    for (let x = 0; x < G; x++) {
-      const c = grid[row + x];
-      if (!c) continue;
-      if (y === 0 || grid[row - G + x] !== c) pushEdge(c, x, y, x + 1, y, 0);
-      if (x === G - 1 || grid[row + x + 1] !== c) pushEdge(c, x + 1, y, x + 1, y + 1, 1);
-      if (y === G - 1 || grid[row + G + x] !== c) pushEdge(c, x + 1, y + 1, x, y + 1, 2);
-      if (x === 0 || grid[row + x - 1] !== c) pushEdge(c, x, y + 1, x, y, 3);
-    }
-  }
-
-  // Flat-array Taubin smoothing across ALL shared boundary vertices (< 0.5 ms!)
-  const vCount = nbrs.size;
-  const vIdx = new Map();
-  const ox = new Float32Array(vCount);
-  const oy = new Float32Array(vCount);
-  const px = new Float32Array(vCount);
-  const py = new Float32Array(vCount);
-  const tx = new Float32Array(vCount);
-  const ty = new Float32Array(vCount);
-  const n0 = new Int32Array(vCount).fill(-1);
-  const n1 = new Int32Array(vCount).fill(-1);
-  const pinnedMap = new Uint8Array(vCount);
-
-  let vi = 0;
-  for (const k of nbrs.keys()) {
-    vIdx.set(k, vi);
-    const x = k % EDGE_W;
-    const y = (k / EDGE_W) | 0;
-    ox[vi] = x; oy[vi] = y;
-    px[vi] = x; py[vi] = y;
-    vi++;
-  }
-  for (const [k, nbSet] of nbrs.entries()) {
-    const id = vIdx.get(k);
-    if (nbSet.size !== 2) {
-      pinnedMap[id] = 1;
-    } else {
-      const it = nbSet.values();
-      n0[id] = vIdx.get(it.next().value);
-      n1[id] = vIdx.get(it.next().value);
-    }
-  }
-
-  const MAX_SHIFT = 0.6;
-  const smoothPass = (factor) => {
-    for (let i = 0; i < vCount; i++) {
-      if (pinnedMap[i]) { tx[i] = px[i]; ty[i] = py[i]; continue; }
-      const a = n0[i], b = n1[i];
-      const ax = (px[a] + px[b]) * 0.5;
-      const ay = (py[a] + py[b]) * 0.5;
-      let nx = px[i] + factor * (ax - px[i]);
-      let ny = py[i] + factor * (ay - py[i]);
-      const dx = nx - ox[i], dy = ny - oy[i];
-      const d = Math.hypot(dx, dy);
-      if (d > MAX_SHIFT) {
-        const s = MAX_SHIFT / d;
-        nx = ox[i] + dx * s;
-        ny = oy[i] + dy * s;
-      }
-      tx[i] = nx; ty[i] = ny;
-    }
-    px.set(tx); py.set(ty);
-  };
-  for (let it = 0; it < 12; it++) {
-    smoothPass(0.5);
-    smoothPass(-0.5);
-  }
-
-  const result = [];
-  for (const [c, edgeMap] of edgesByColor.entries()) {
-    const path = new Path2D();
-    for (const [startKey, startList] of edgeMap.entries()) {
-      while (startList.length > 0) {
-        const first = startList.pop();
-        const sx0 = startKey % EDGE_W;
-        const sy0 = (startKey / EDGE_W) | 0;
-        const keys = [startKey];
-        let cx = first.ex, cy = first.ey, dir = first.dir;
-        let guard = 0;
-        while ((cx !== sx0 || cy !== sy0) && guard++ < 25000) {
-          const k = cy * EDGE_W + cx;
-          keys.push(k);
-          const list = edgeMap.get(k);
-          if (!list || list.length === 0) break;
-          let pickIdx = 0;
-          if (list.length > 1) {
-            const pref = [(dir + 1) & 3, dir, (dir + 3) & 3];
-            for (let p = 0; p < pref.length; p++) {
-              const found = list.findIndex((e) => e.dir === pref[p]);
-              if (found !== -1) { pickIdx = found; break; }
-            }
-          }
-          const next = list.splice(pickIdx, 1)[0];
-          cx = next.ex; cy = next.ey; dir = next.dir;
-        }
-
-        const n = keys.length;
-        if (n < 3) continue;
-        const ids = new Int32Array(n);
-        for (let i = 0; i < n; i++) ids[i] = vIdx.get(keys[i]);
-
-        const i0 = ids[0], iLast = ids[n - 1];
-        const stX = pinnedMap[i0] ? px[i0] : (px[iLast] + px[i0]) * 0.5;
-        const stY = pinnedMap[i0] ? py[i0] : (py[iLast] + py[i0]) * 0.5;
-        path.moveTo(stX, stY);
-        for (let i = 0; i < n; i++) {
-          const cur = ids[i];
-          const nxt = ids[(i + 1) % n];
-          if (pinnedMap[cur]) {
-            if (i > 0) path.lineTo(px[cur], py[cur]);
-            if (!pinnedMap[nxt]) path.lineTo((px[cur] + px[nxt]) * 0.5, (py[cur] + py[nxt]) * 0.5);
-          } else {
-            path.quadraticCurveTo(px[cur], py[cur], (px[cur] + px[nxt]) * 0.5, (py[cur] + py[nxt]) * 0.5);
-          }
-        }
-        path.closePath();
-      }
-    }
-    result.push({ c, path });
-  }
-  return result;
+  return path;
 }
 
 function rrect(ctx, x, y, w, h, r) {
@@ -245,10 +81,9 @@ export default function PaperGame() {
   const canvasRef = useRef(null);
   const transportRef = useRef(null);
   const stateRef = useRef(null);
-  const gridRef = useRef(new Uint8Array(G * G));
   const pathsRef = useRef([]);
   const prevColorPathMapRef = useRef(new Map());
-  const lastRleKeyRef = useRef('');
+  const lastPolyGvRef = useRef(-1);
   const snapBufRef = useRef([]);
   const lastRafRef = useRef(0);
   const camRef = useRef({ x: C, y: C, cs: 26 });
@@ -293,7 +128,7 @@ export default function PaperGame() {
 
     if (msg.t === 'welcome') {
       myIdRef.current = msg.id;
-      lastRleKeyRef.current = '';
+      lastPolyGvRef.current = -1;
       snapBufRef.current = [];
       prevColorPathMapRef.current = new Map();
       setRoomCode(msg.code);
@@ -309,15 +144,20 @@ export default function PaperGame() {
     if (msg.t === 'state') {
       stateRef.current = msg;
       const oldPathMap = prevColorPathMapRef.current;
-      if (msg.rle) {
-        const rleKey = msg.gv ? String(msg.gv) : msg.rle.join(',');
-        if (rleKey !== lastRleKeyRef.current) {
-          lastRleKeyRef.current = rleKey;
-          const decoded = decodeRLE(msg.rle);
-          gridRef.current = decoded;
-          const nextPaths = typeof Path2D !== 'undefined' ? buildCurvedPaths(decoded) : [];
+      if (msg.polys) {
+        const gvKey = Number.isFinite(msg.gv) ? msg.gv : -1;
+        if (gvKey !== lastPolyGvRef.current) {
+          lastPolyGvRef.current = gvKey;
+          const nextPaths = [];
           const nextMap = new Map();
-          for (let i = 0; i < nextPaths.length; i++) nextMap.set(nextPaths[i].c, nextPaths[i].path);
+          if (typeof Path2D !== 'undefined') {
+            for (let i = 0; i < msg.polys.length; i++) {
+              const item = msg.polys[i];
+              const path = multiPolyToPath2D(item.p);
+              nextPaths.push({ c: item.c, path });
+              nextMap.set(item.c, path);
+            }
+          }
           pathsRef.current = nextPaths;
           prevColorPathMapRef.current = nextMap;
         }
@@ -533,14 +373,13 @@ export default function PaperGame() {
       ctx.fillRect(0, 0, w, h);
 
       const st = stateRef.current;
-      const grid = gridRef.current;
       const radii = st ? st.radii : Array(MAP_BINS).fill(42.5);
       const cam = camRef.current;
 
-      // Constant-velocity interpolation: ultra-low 34ms delay when HOST (0ms in-process), 68ms for remote P2P/WS
+      // Constant-velocity interpolation: razor-sharp 18ms delay on 60 Hz HOST, 55ms for remote P2P/WS peers
       const interpPos = new Map();
       const buf = snapBufRef.current;
-      const interpDelay = netModeRef.current === 'HOST' ? 38 : 68;
+      const interpDelay = netModeRef.current === 'HOST' ? 18 : 55;
       if (buf.length >= 2) {
         const renderT = now - interpDelay;
         let s0 = buf[0], s1 = buf[buf.length - 1];
@@ -656,7 +495,7 @@ export default function PaperGame() {
       ctx.fillStyle = ctx.createPattern(floorPatRef.current, 'repeat') || '#f8fffe';
       ctx.fillRect(vx0 * cs, vy0 * cs, (vx1 - vx0 + 1) * cs, (vy1 - vy0 + 1) * cs);
 
-      // Draw crisp silky-curved 3D territories (zero boxy grid staircases!)
+      // Draw exact mathematical floating-point 3D polygons (ZERO grid boxes, ZERO shark fins, ZERO pinholes!)
       const cPaths = pathsRef.current;
       if (cPaths.length > 0) {
         ctx.save();
@@ -671,8 +510,8 @@ export default function PaperGame() {
           ctx.fill(cPaths[i].path, 'evenodd');
         }
         ctx.restore();
-        // Pass 2: Main curved fills (+ tiny same-color stroke to eliminate subpixel AA hairlines)
-        ctx.lineWidth = 0.045;
+        // Pass 2: Main exact polygon fills (+ tiny same-color stroke to close subpixel AA seams)
+        ctx.lineWidth = 0.04;
         for (let i = 0; i < cPaths.length; i++) {
           const p = getPal(cPaths[i].c);
           ctx.fillStyle = p.fill;
@@ -680,9 +519,9 @@ export default function PaperGame() {
           ctx.strokeStyle = p.fill;
           ctx.stroke(cPaths[i].path);
         }
-        // Pass 3: Subtle crisp glossy edge highlight around every curved territory
+        // Pass 3: Subtle crisp glossy edge highlight around every territory contour
         ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-        ctx.lineWidth = 0.075;
+        ctx.lineWidth = 0.07;
         for (let i = 0; i < cPaths.length; i++) {
           ctx.stroke(cPaths[i].path);
         }
@@ -694,11 +533,9 @@ export default function PaperGame() {
           const fadeAlpha = (1 - ease) * 0.92;
           const waveR = 0.8 + ease * 42;
           ctx.save();
-          // Keep old victim color fading outside expanding killer wave for smooth absorption feel
           ctx.globalAlpha = fadeAlpha;
           ctx.fillStyle = getPal(to.fromC).fill;
           ctx.fill(to.path, 'evenodd');
-          // Bright glossy takeover sweep wave across the absorbed territory
           ctx.clip(to.path, 'evenodd');
           ctx.globalAlpha = (1 - ease) * 0.55;
           ctx.strokeStyle = '#ffffff';
@@ -710,25 +547,6 @@ export default function PaperGame() {
           if (--to.life <= 0) fx.takeovers.splice(i, 1);
         }
         ctx.restore();
-      } else {
-        const bev = Math.max(2.5, cs * 0.24);
-        const ds = cs + 0.65;
-        for (let y = vy0; y <= vy1; y++) {
-          const row = y * G;
-          for (let x = vx0; x <= vx1; x++) {
-            const c = grid[row + x];
-            if (!c) continue;
-            const below = y + 1 < G ? grid[row + G + x] : 0;
-            if (below !== c) { ctx.fillStyle = getPal(c).rim; ctx.fillRect(x * cs, y * cs + bev, ds, ds); }
-          }
-        }
-        for (let y = vy0; y <= vy1; y++) {
-          const row = y * G;
-          for (let x = vx0; x <= vx1; x++) {
-            const c = grid[row + x];
-            if (c) { ctx.fillStyle = getPal(c).fill; ctx.fillRect(x * cs, y * cs, ds, ds); }
-          }
-        }
       }
       ctx.restore();
 
@@ -907,14 +725,6 @@ export default function PaperGame() {
             ctx.fill(pathsRef.current[i].path, 'evenodd');
           }
           ctx.restore();
-        } else {
-          for (let y = 0; y < G; y += 2) {
-            const row = y * G;
-            for (let x = 0; x < G; x += 2) {
-              const c = grid[row + x];
-              if (c) { ctx.fillStyle = getPal(c).fill; ctx.fillRect(x * mcs, y * mcs, mcs * 2.15, mcs * 2.15); }
-            }
-          }
         }
         // Subtle live camera view rectangle inside minimap
         ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 1;
@@ -948,7 +758,7 @@ export default function PaperGame() {
               <h1>Paper.io 2</h1>
               <span className="brand-badge">Giant Map</span>
             </div>
-            <p className="subtitle">96×96 giant island • Curved territories • Kill takeover • 3s auto-respawn</p>
+            <p className="subtitle">Exact polygon engine • Seamless trails • 60 Hz controls • Vercel P2P</p>
 
             <label className="field">
               <span>Your Name</span>
