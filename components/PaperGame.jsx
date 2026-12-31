@@ -674,8 +674,8 @@ export default function PaperGame() {
         }
         // Pass 3: Subtle crisp glossy edge highlight around every territory contour (desktop GPU; skipped on mobile for silky 60 FPS)
         if (!isTouchRef.current) {
-          ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-          ctx.lineWidth = 0.07;
+          ctx.strokeStyle = 'rgba(255,255,255,0.20)';
+          ctx.lineWidth = 0.055;
           for (let i = 0; i < cPaths.length; i++) {
             ctx.stroke(cPaths[i].path);
           }
