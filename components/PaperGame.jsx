@@ -91,9 +91,13 @@ export default function PaperGame() {
   const myIdRef = useRef(null);
   const netModeRef = useRef('P2P');
   const ptrRef = useRef({ active: false, x: 0, y: 0 });
+  const touchRef = useRef({ active: false, ox: 0, oy: 0, cx: 0, cy: 0 });
   const myScreenRef = useRef({ x: 0, y: 0 });
   const lastSendRef = useRef(0);
+  const lastHudRef = useRef(0);
   const floorPatRef = useRef(null);
+  const floorPatObjRef = useRef(null);
+  const isTouchRef = useRef(false);
 
   const [inGame, setInGame] = useState(false);
   const [name, setName] = useState('Player');
@@ -125,6 +129,12 @@ export default function PaperGame() {
 
   function handleServerMsg(msg) {
     if (!msg || typeof msg !== 'object') return;
+
+    if (msg.t === 'net' && msg.net) {
+      setNetMode(msg.net);
+      netModeRef.current = msg.net;
+      return;
+    }
 
     if (msg.t === 'welcome') {
       myIdRef.current = msg.id;
@@ -201,23 +211,30 @@ export default function PaperGame() {
       }
 
       const me = msg.a.find((x) => x.id === myIdRef.current);
-      const lb = [...msg.a].sort((a, b) => b.pct - a.pct).slice(0, 6);
-      const online = msg.a.filter((x) => !x.isBot).length;
-      const killerAlive = me && !me.alive && me.deadById ? msg.a.find((x) => x.id === me.deadById && x.alive) : null;
-      const leaderAlive = lb.find((x) => x.alive) || lb[0];
-      setHud((prev) => ({
-        pct: me ? me.pct : 0,
-        kills: me ? me.kills : 0,
-        mapType: msg.mapType,
-        lb,
-        dead: me && !me.alive && !msg.win ? (me.deadBy || 'Enemy') : null,
-        spectating: me && !me.alive && !msg.win ? (killerAlive?.name || leaderAlive?.name || '') : '',
-        respIn: me && !me.alive && !msg.win ? (me.respIn || 0) : 0,
-        winner: msg.win,
-        resetIn: msg.resetIn || 0,
-        online,
-        feed: feedAdd.length ? [...feedAdd, ...prev.feed].slice(0, 4) : prev.feed,
-      }));
+      const nowHud = performance.now();
+      const nextDead = me && !me.alive && !msg.win ? (me.deadBy || 'Enemy') : null;
+      const forceHud = feedAdd.length > 0 || Boolean(msg.win) || (nextDead !== null) !== Boolean(hudRef.current?.dead) || nowHud - lastHudRef.current >= 140;
+      if (forceHud) {
+        lastHudRef.current = nowHud;
+        const lb = [...msg.a].sort((a, b) => b.pct - a.pct).slice(0, 6);
+        const online = msg.a.filter((x) => !x.isBot).length;
+        const killerAlive = me && !me.alive && me.deadById ? msg.a.find((x) => x.id === me.deadById && x.alive) : null;
+        const leaderAlive = lb.find((x) => x.alive) || lb[0];
+        hudRef.current = { dead: nextDead };
+        setHud((prev) => ({
+          pct: me ? me.pct : 0,
+          kills: me ? me.kills : 0,
+          mapType: msg.mapType,
+          lb,
+          dead: nextDead,
+          spectating: me && !me.alive && !msg.win ? (killerAlive?.name || leaderAlive?.name || '') : '',
+          respIn: me && !me.alive && !msg.win ? (me.respIn || 0) : 0,
+          winner: msg.win,
+          resetIn: 0,
+          online,
+          feed: feedAdd.length ? [...feedAdd, ...prev.feed].slice(0, 4) : prev.feed,
+        }));
+      }
     }
   }
 
@@ -288,15 +305,37 @@ export default function PaperGame() {
     }
   }
 
+  const hudRef = useRef({ dead: null });
+
   function copyInvite() {
-    navigator.clipboard?.writeText(`${window.location.origin}/?room=${roomCode}`);
+    const url = `${window.location.origin}/?room=${roomCode}`;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    } else {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {}
+    }
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   }
 
-  // Aim directly from your cube's ACTUAL rendered screen position to the live cursor/touch point!
+  // Dual control system:
+  // - Mobile Touch: floating virtual joystick anywhere on screen (thumb never covers your cube!)
+  // - Desktop Mouse: direct razor-sharp aiming from cube's live screen position to cursor
+  // - Keyboard: WASD / Arrow keys (supports diagonals!)
   useEffect(() => {
-    const pushAim = (cx, cy, force = false) => {
+    isTouchRef.current = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+    const keys = new Set();
+
+    const pushDesktopAim = (cx, cy, force = false) => {
       ptrRef.current.active = true;
       ptrRef.current.x = cx;
       ptrRef.current.y = cy;
@@ -307,31 +346,88 @@ export default function PaperGame() {
       lastSendRef.current = now;
       const sx = myScreenRef.current.x || window.innerWidth / 2;
       const sy = myScreenRef.current.y || window.innerHeight / 2;
-      const dx = cx - sx;
-      const dy = cy - sy;
+      const dx = cx - sx, dy = cy - sy;
       if (Math.hypot(dx, dy) < 14) return;
       send({ t: 'in', ang: Math.atan2(dy, dx) });
     };
-    const onMove = (e) => pushAim(e.clientX, e.clientY);
-    const onDown = (e) => pushAim(e.clientX, e.clientY, true);
-    const onTouch = (e) => { if (e.touches && e.touches[0]) pushAim(e.touches[0].clientX, e.touches[0].clientY); };
-    const onKey = (e) => {
-      const m = { d: 0, arrowright: 0, s: Math.PI / 2, arrowdown: Math.PI / 2, a: Math.PI, arrowleft: Math.PI, w: -Math.PI / 2, arrowup: -Math.PI / 2 };
-      const k = e.key.toLowerCase();
-      if (k in m) {
+
+    const pushTouchAim = (force = false) => {
+      const tr = touchRef.current;
+      if (!tr.active || !myIdRef.current) return;
+      const dx = tr.cx - tr.ox, dy = tr.cy - tr.oy;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 10) return;
+      const now = performance.now();
+      const minGap = netModeRef.current === 'HOST' ? 16 : 28;
+      if (!force && now - lastSendRef.current < minGap) return;
+      lastSendRef.current = now;
+      // Keep floating joystick anchor following loosely when dragging far so reversing 180° is instant!
+      if (dist > 64) {
+        const pull = (dist - 64) / dist;
+        tr.ox += dx * pull;
+        tr.oy += dy * pull;
+      }
+      send({ t: 'in', ang: Math.atan2(dy, dx) });
+    };
+
+    const onPointerMove = (e) => { if (e.pointerType === 'mouse') pushDesktopAim(e.clientX, e.clientY); };
+    const onPointerDown = (e) => { if (e.pointerType === 'mouse') pushDesktopAim(e.clientX, e.clientY, true); };
+
+    const onTouchStart = (e) => {
+      if (e.target && e.target.closest && e.target.closest('button, input, select, .lobby-card, .modal-card')) return;
+      const t = e.touches && e.touches[0];
+      if (!t) return;
+      ptrRef.current.active = false;
+      touchRef.current = { active: true, ox: t.clientX, oy: t.clientY, cx: t.clientX, cy: t.clientY };
+    };
+    const onTouchMove = (e) => {
+      if (!touchRef.current.active) return;
+      if (e.cancelable) e.preventDefault();
+      const t = e.touches && e.touches[0];
+      if (!t) return;
+      touchRef.current.cx = t.clientX;
+      touchRef.current.cy = t.clientY;
+      pushTouchAim(false);
+    };
+    const onTouchEnd = () => { touchRef.current.active = false; };
+
+    const keyDir = () => {
+      let vx = 0, vy = 0;
+      if (keys.has('d') || keys.has('arrowright')) vx += 1;
+      if (keys.has('a') || keys.has('arrowleft')) vx -= 1;
+      if (keys.has('s') || keys.has('arrowdown')) vy += 1;
+      if (keys.has('w') || keys.has('arrowup')) vy -= 1;
+      if (vx !== 0 || vy !== 0) {
         ptrRef.current.active = false;
-        send({ t: 'in', ang: m[k] });
+        send({ t: 'in', ang: Math.atan2(vy, vx) });
       }
     };
-    window.addEventListener('pointermove', onMove, { passive: true });
-    window.addEventListener('pointerdown', onDown, { passive: true });
-    window.addEventListener('touchmove', onTouch, { passive: true });
-    window.addEventListener('keydown', onKey);
+    const onKeyDown = (e) => {
+      const k = e.key.toLowerCase();
+      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+        keys.add(k);
+        keyDir();
+      }
+    };
+    const onKeyUp = (e) => { keys.delete(e.key.toLowerCase()); };
+
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerdown', onPointerDown, { passive: true });
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
     return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('touchmove', onTouch);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
     };
   }, []);
 
@@ -356,7 +452,7 @@ export default function PaperGame() {
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (now - lastRafRef.current) / 1000));
       lastRafRef.current = now;
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const dpr = isTouchRef.current ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(2, window.devicePixelRatio || 1);
       const w = window.innerWidth, h = window.innerHeight;
       if (cv.width !== Math.floor(w * dpr) || cv.height !== Math.floor(h * dpr)) {
         cv.width = Math.floor(w * dpr); cv.height = Math.floor(h * dpr);
@@ -492,7 +588,10 @@ export default function PaperGame() {
       // Clipped checkerboard island floor + culled 3D beveled territories
       ctx.save();
       traceIsland(ctx, radii, mid, cs, 0, 0); ctx.clip();
-      ctx.fillStyle = ctx.createPattern(floorPatRef.current, 'repeat') || '#f8fffe';
+      if (!floorPatObjRef.current && floorPatRef.current) {
+        floorPatObjRef.current = ctx.createPattern(floorPatRef.current, 'repeat');
+      }
+      ctx.fillStyle = floorPatObjRef.current || '#f2faf9';
       ctx.fillRect(vx0 * cs, vy0 * cs, (vx1 - vx0 + 1) * cs, (vy1 - vy0 + 1) * cs);
 
       // Draw exact mathematical floating-point 3D polygons (ZERO grid boxes, ZERO shark fins, ZERO pinholes!)
@@ -519,11 +618,13 @@ export default function PaperGame() {
           ctx.strokeStyle = p.fill;
           ctx.stroke(cPaths[i].path);
         }
-        // Pass 3: Subtle crisp glossy edge highlight around every territory contour
-        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-        ctx.lineWidth = 0.07;
-        for (let i = 0; i < cPaths.length; i++) {
-          ctx.stroke(cPaths[i].path);
+        // Pass 3: Subtle crisp glossy edge highlight around every territory contour (desktop GPU; skipped on mobile for silky 60 FPS)
+        if (!isTouchRef.current) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+          ctx.lineWidth = 0.07;
+          for (let i = 0; i < cPaths.length; i++) {
+            ctx.stroke(cPaths[i].path);
+          }
         }
         // Pass 4: Smooth takeover wash animations when a killer absorbs a victim's territory!
         for (let i = fx.takeovers.length - 1; i >= 0; i--) {
@@ -738,6 +839,24 @@ export default function PaperGame() {
           ctx.beginPath(); ctx.arc(ip.x * mcs, ip.y * mcs, a.id === myIdRef.current ? 3.8 : 2.5, 0, Math.PI * 2); ctx.fill();
           if (a.id === myIdRef.current) { ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.2; ctx.stroke(); }
         }
+        ctx.restore();
+      }
+
+      // Subtle floating virtual joystick indicator on mobile touch!
+      if (inGame && touchRef.current.active) {
+        const tr = touchRef.current;
+        const jdx = tr.cx - tr.ox, jdy = tr.cy - tr.oy;
+        const jd = Math.hypot(jdx, jdy);
+        const kr = 44;
+        const kx = jd > kr ? tr.ox + (jdx / jd) * kr : tr.cx;
+        const ky = jd > kr ? tr.oy + (jdy / jd) * kr : tr.cy;
+        ctx.save();
+        ctx.fillStyle = 'rgba(10, 22, 40, 0.25)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(tr.ox, tr.oy, kr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+        ctx.beginPath(); ctx.arc(kx, ky, 18, 0, Math.PI * 2); ctx.fill();
         ctx.restore();
       }
 
