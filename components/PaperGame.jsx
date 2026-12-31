@@ -842,24 +842,6 @@ export default function PaperGame() {
         ctx.restore();
       }
 
-      // Subtle floating virtual joystick indicator on mobile touch!
-      if (inGame && touchRef.current.active) {
-        const tr = touchRef.current;
-        const jdx = tr.cx - tr.ox, jdy = tr.cy - tr.oy;
-        const jd = Math.hypot(jdx, jdy);
-        const kr = 44;
-        const kx = jd > kr ? tr.ox + (jdx / jd) * kr : tr.cx;
-        const ky = jd > kr ? tr.oy + (jdy / jd) * kr : tr.cy;
-        ctx.save();
-        ctx.fillStyle = 'rgba(10, 22, 40, 0.25)';
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(tr.ox, tr.oy, kr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-        ctx.beginPath(); ctx.arc(kx, ky, 18, 0, Math.PI * 2); ctx.fill();
-        ctx.restore();
-      }
-
       raf = requestAnimationFrame(render);
     };
     raf = requestAnimationFrame(render);
