@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { startP2PSession } from '../lib/p2pSession.mjs';
 
 const G = 96;
@@ -366,7 +367,7 @@ export default function PaperGame() {
   const hudRef = useRef({ dead: null });
 
   function copyInvite() {
-    const url = `${window.location.origin}/?room=${roomCode}`;
+    const url = `${window.location.origin}/paper-io?room=${roomCode}`;
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(url).catch(() => {});
     } else {
@@ -437,7 +438,7 @@ export default function PaperGame() {
     const onPointerDown = (e) => { if (e.pointerType === 'mouse') pushDesktopAim(e.clientX, e.clientY, true); };
 
     const onTouchStart = (e) => {
-      if (e.target && e.target.closest && e.target.closest('button, input, select, .lobby-card, .modal-card')) return;
+      if (e.target && e.target.closest && e.target.closest('a, button, input, select, .lobby-card, .modal-card')) return;
       const t = e.touches && e.touches[0];
       if (!t) return;
       ptrRef.current.active = false;
@@ -916,12 +917,13 @@ export default function PaperGame() {
   }, [inGame]);
 
   return (
-    <div className="app-root">
+    <div className="app-root paper-root">
       <canvas ref={canvasRef} className="game-canvas" />
 
       {!inGame && needsName && (
         <div className="lobby-wrap" style={{ zIndex: 30 }}>
           <form className="lobby-card glass" onSubmit={confirmName}>
+            <Link href="/" className="hub-back-link">← All Games</Link>
             <div className="brand">
               <h1>Paper.io 2</h1>
               <span className="brand-badge">Welcome</span>
@@ -949,6 +951,7 @@ export default function PaperGame() {
       {!inGame && !needsName && (
         <div className="lobby-wrap">
           <div className="lobby-card glass">
+            <Link href="/" className="hub-back-link">← All Games</Link>
             <div className="brand">
               <h1>Paper.io 2</h1>
               <span className="brand-badge">Giant Map</span>
@@ -1046,7 +1049,7 @@ export default function PaperGame() {
           <div className="hud-controls">
             <button className="btn btn-secondary btn-sm glass" onClick={copyInvite}>{copied ? 'Invite Copied!' : 'Copy Invite Link'}</button>
             <button className="btn btn-secondary btn-sm glass" onClick={() => send({ t: 'reset', mapPref })}>New Map</button>
-            <button className="btn btn-secondary btn-sm glass" onClick={() => { transportRef.current?.close(); transportRef.current = null; setInGame(false); window.history.replaceState({}, '', '/'); }}>Lobby</button>
+            <button className="btn btn-secondary btn-sm glass" onClick={() => { transportRef.current?.close(); transportRef.current = null; setInGame(false); window.history.replaceState({}, '', '/paper-io'); }}>Lobby</button>
           </div>
         </>
       )}
@@ -1059,7 +1062,7 @@ export default function PaperGame() {
             <div style={{ fontSize: 13, color: '#94a3b8' }}>Match complete • Room {roomCode}</div>
             <div className="row-2" style={{ marginTop: 4 }}>
               <button className="btn btn-primary" onClick={() => send({ t: 'reset', mapPref })}>Continue</button>
-              <button className="btn btn-secondary" onClick={() => { transportRef.current?.close(); transportRef.current = null; setInGame(false); window.history.replaceState({}, '', '/'); }}>Main Menu</button>
+              <button className="btn btn-secondary" onClick={() => { transportRef.current?.close(); transportRef.current = null; setInGame(false); window.history.replaceState({}, '', '/paper-io'); }}>Main Menu</button>
             </div>
           </div>
         </div>

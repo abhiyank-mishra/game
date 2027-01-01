@@ -1,5 +1,11 @@
-import PaperGame from '@/components/PaperGame';
+import { redirect } from 'next/navigation';
+import GameHub from '@/components/GameHub';
 
-export default function HomePage() {
-  return <PaperGame />;
+export default async function HomePage({ searchParams }) {
+  const params = await searchParams;
+  const room = typeof params?.room === 'string' ? params.room.trim() : '';
+  if (room) {
+    redirect(`/paper-io?room=${encodeURIComponent(room)}`);
+  }
+  return <GameHub />;
 }
